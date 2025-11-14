@@ -1,0 +1,456 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================
+// AUTENTICAÇÃO E USUÁRIOS
+// ============================================
+
+enum UserRole {
+  ADMIN
+  PROFESSIONAL
+  SECRETARY
+  PATIENT
+}
+
+enum ProfessionalType {
+  MEDICO
+  PSICOLOGO
+  DENTISTA
+  FISIOTERAPEUTA
+  NUTRICIONISTA
+  ADVOGADO
+  CONTADOR
+  ARQUITETO
+  ENGENHEIRO
+  OUTRO
+}
+
+enum TaxRegime {
+  MEI
+  SIMPLES_NACIONAL
+  LUCRO_PRESUMIDO
+  LUCRO_REAL
+  AUTONOMO_PF
+}
+
+model User {
+  id        String   @id @default(uuid())
+  email     String   @unique
+  password  String
+  name      String
+  cpf       String   @unique
+  phone     String?
+  role      UserRole @default(PROFESSIONAL)
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  professional Professional?
+  patient      Patient?
+  secretary    Secretary?
+
+  @@map("users")
+}
+
+model Professional {
+  id              String           @id @default(uuid())
+  userId          String           @unique
+  type            ProfessionalType
+  specialty       String?
+  councilType     String? // CRM, CRO, CRP, OAB, etc
+  councilNumber   String?
+  councilState    String?
+  taxRegime       TaxRegime        @default(AUTONOMO_PF)
+  cnpj            String?          @unique
+  companyName     String?
+  address         String?
+  city            String?
+  state           String?
+  zipCode         String?
+  bankName        String?
+  bankAgency      String?
+  bankAccount     String?
+  pixKey          String?
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+
+  user                User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  appointments        Appointment[]
+  medicalRecords      MedicalRecord[]
+  templates           MedicalRecordTemplate[]
+  receipts            Receipt[]
+  rpas                RPA[]
+  insuranceContracts  InsuranceContract[]
+  expenses            Expense[]
+  taxCalculations     TaxCalculation[]
+  documents           Document[]
+
+  @@map("professionals")
+}
+
+model Secretary {
+  id        String   @id @default(uuid())
+  userId    String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("secretaries")
+}
+
+model Patient {
+  id              String   @id @default(uuid())
+  userId          String   @unique
+  birthDate       DateTime?
+  gender          String?
+  rg              String?
+  address         String?
+  city            String?
+  state           String?
+  zipCode         String?
+  emergencyContact String?
+  emergencyPhone  String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  user            User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  appointments    Appointment[]
+  medicalRecords  MedicalRecord[]
+  documents       Document[]
+
+  @@map("patients")
+}
+
+// ============================================
+// AGENDA DE CONSULTAS/ATENDIMENTOS
+// ============================================
+
+enum AppointmentStatus {
+  SCHEDULED
+  CONFIRMED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+  NO_SHOW
+}
+
+model Appointment {
+  id              String            @id @default(uuid())
+  professionalId  String
+  patientId       String
+  dateTime        DateTime
+  duration        Int               @default(60) // em minutos
+  status          AppointmentStatus @default(SCHEDULED)
+  type            String? // Consulta, Retorno, Emergência, etc
+  notes           String?
+  price           Decimal?          @db.Decimal(10, 2)
+  insuranceId     String?
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+
+  professional Professional @relation(fields: [professionalId], references: [id], onDelete: Cascade)
+  patient      Patient      @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  insurance    Insurance?   @relation(fields: [insuranceId], references: [id])
+  medicalRecord MedicalRecord?
+
+  @@index([professionalId, dateTime])
+  @@index([patientId])
+  @@map("appointments")
+}
+
+// ============================================
+// PRONTUÁRIO ELETRÔNICO
+// ============================================
+
+model MedicalRecordTemplate {
+  id              String   @id @default(uuid())
+  professionalId  String
+  name            String
+  specialty       String
+  fields          Json // Array de campos do template
+  active          Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  professional Professional    @relation(fields: [professionalId], references: [id], onDelete: Cascade)
+  medicalRecords MedicalRecord[]
+
+  @@map("medical_record_templates")
+}
+
+model MedicalRecord {
+  id              String    @id @default(uuid())
+  appointmentId   String    @unique
+  professionalId  String
+  patientId       String
+  templateId      String?
+  data            Json // Dados do prontuário (criptografados para campos sensíveis)
+  diagnosis       String?
+  prescription    String?
+  observations    String?
+  encryptedFields Json? // Lista de campos que foram criptografados
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  appointment   Appointment            @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
+  professional  Professional           @relation(fields: [professionalId], references: [id])
+  patient       Patient                @relation(fields: [patientId], references: [id])
+  template      MedicalRecordTemplate? @relation(fields: [templateId], references: [id])
+
+  @@index([patientId])
+  @@index([professionalId])
+  @@map("medical_records")
+}
+
+// ============================================
+// HONORÁRIOS E RPA
+// ============================================
+
+enum ReceiptStatus {
+  DRAFT
+  ISSUED
+  PAID
+  CANCELLED
+}
+
+model Receipt {
+  id              String        @id @default(uuid())
+  professionalId  String
+  patientName     String
+  patientCpf      String
+  description     String
+  amount          Decimal       @db.Decimal(10, 2)
+  issueDate       DateTime      @default(now())
+  paymentDate     DateTime?
+  status          ReceiptStatus @default(ISSUED)
+  receiptNumber   String        @unique
+  pdfPath         String?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  professional Professional @relation(fields: [professionalId], references: [id], onDelete: Cascade)
+
+  @@index([professionalId])
+  @@map("receipts")
+}
+
+enum RPAStatus {
+  DRAFT
+  ISSUED
+  PAID
+  CANCELLED
+}
+
+model RPA {
+  id              String    @id @default(uuid())
+  professionalId  String
+  companyName     String
+  companyCnpj     String
+  description     String
+  amount          Decimal   @db.Decimal(10, 2)
+  inss            Decimal   @db.Decimal(10, 2)
+  irrf            Decimal   @db.Decimal(10, 2)
+  netAmount       Decimal   @db.Decimal(10, 2)
+  issueDate       DateTime  @default(now())
+  paymentDate     DateTime?
+  status          RPAStatus @default(ISSUED)
+  rpaNumber       String    @unique
+  pdfPath         String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  professional Professional @relation(fields: [professionalId], references: [id], onDelete: Cascade)
+
+  @@index([professionalId])
+  @@map("rpas")
+}
+
+// ============================================
+// CONVÊNIOS E REEMBOLSOS
+// ============================================
+
+model Insurance {
+  id        String   @id @default(uuid())
+  name      String
+  cnpj      String   @unique
+  phone     String?
+  email     String?
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  contracts    InsuranceContract[]
+  appointments Appointment[]
+
+  @@map("insurances")
+}
+
+model InsuranceContract {
+  id              String   @id @default(uuid())
+  professionalId  String
+  insuranceId     String
+  procedureCode   String
+  procedureName   String
+  price           Decimal  @db.Decimal(10, 2)
+  active          Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  professional Professional @relation(fields: [professionalId], references: [id], onDelete: Cascade)
+  insurance    Insurance    @relation(fields: [insuranceId], references: [id], onDelete: Cascade)
+
+  @@unique([professionalId, insuranceId, procedureCode])
+  @@map("insurance_contracts")
+}
+
+// ============================================
+// DESPESAS DEDUTÍVEIS
+// ============================================
+
+enum ExpenseCategory {
+  RENT
+  UTILITIES
+  SUPPLIES
+  EQUIPMENT
+  SOFTWARE
+  MARKETING
+  EDUCATION
+  INSURANCE
+  TAXES
+  PROFESSIONAL_FEES
+  MAINTENANCE
+  TRANSPORTATION
+  OTHER
+}
+
+model Expense {
+  id              String          @id @default(uuid())
+  professionalId  String
+  category        ExpenseCategory
+  description     String
+  amount          Decimal         @db.Decimal(10, 2)
+  date            DateTime
+  supplier        String?
+  document        String? // Número da NF/recibo
+  deductible      Boolean         @default(true)
+  documentPath    String?
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  professional Professional @relation(fields: [professionalId], references: [id], onDelete: Cascade)
+
+  @@index([professionalId, date])
+  @@map("expenses")
+}
+
+// ============================================
+// CÁLCULO DE IMPOSTOS
+// ============================================
+
+model TaxCalculation {
+  id              String     @id @default(uuid())
+  professionalId  String
+  referenceMonth  DateTime
+  taxRegime       TaxRegime
+  grossRevenue    Decimal    @db.Decimal(10, 2)
+  deductions      Decimal    @db.Decimal(10, 2)
+  taxableIncome   Decimal    @db.Decimal(10, 2)
+  inss            Decimal    @db.Decimal(10, 2)
+  irpf            Decimal    @db.Decimal(10, 2)
+  iss             Decimal    @db.Decimal(10, 2)
+  dasSimples      Decimal?   @db.Decimal(10, 2)
+  totalTax        Decimal    @db.Decimal(10, 2)
+  netIncome       Decimal    @db.Decimal(10, 2)
+  details         Json // Detalhamento dos cálculos
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+
+  professional Professional @relation(fields: [professionalId], references: [id], onDelete: Cascade)
+
+  @@unique([professionalId, referenceMonth])
+  @@map("tax_calculations")
+}
+
+// ============================================
+// DOCUMENTOS (LGPD)
+// ============================================
+
+enum DocumentType {
+  RG
+  CPF
+  CNH
+  PROOF_ADDRESS
+  MEDICAL_REPORT
+  EXAM_RESULT
+  PRESCRIPTION
+  CONSENT_FORM
+  OTHER
+}
+
+model Document {
+  id              String       @id @default(uuid())
+  professionalId  String?
+  patientId       String?
+  type            DocumentType
+  name            String
+  description     String?
+  filePath        String // Caminho criptografado
+  fileSize        Int
+  mimeType        String
+  encrypted       Boolean      @default(true)
+  accessLog       Json? // Log de acessos (LGPD)
+  retentionDate   DateTime? // Data para exclusão (LGPD)
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  professional Professional? @relation(fields: [professionalId], references: [id], onDelete: Cascade)
+  patient      Patient?      @relation(fields: [patientId], references: [id], onDelete: Cascade)
+
+  @@index([professionalId])
+  @@index([patientId])
+  @@map("documents")
+}
+
+// ============================================
+// AUDITORIA E LOGS (LGPD)
+// ============================================
+
+model AuditLog {
+  id          String   @id @default(uuid())
+  userId      String
+  action      String
+  entity      String
+  entityId    String
+  changes     Json?
+  ipAddress   String?
+  userAgent   String?
+  createdAt   DateTime @default(now())
+
+  @@index([userId, createdAt])
+  @@index([entity, entityId])
+  @@map("audit_logs")
+}
+
+// ============================================
+// CONFIGURAÇÕES DO SISTEMA
+// ============================================
+
+model SystemConfig {
+  id        String   @id @default(uuid())
+  key       String   @unique
+  value     Json
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("system_config")
+}
